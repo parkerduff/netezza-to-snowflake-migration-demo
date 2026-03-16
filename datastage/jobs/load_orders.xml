@@ -1,0 +1,148 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  DataStage Job: load_transactions
+  Schedule: Daily 03:30 ET (after load_accounts completes)
+  Owner: Enterprise Data Engineering
+  Dependencies: load_accounts must complete first
+  Target: Netezza PROD_DW.TRANSACTIONS
+-->
+<DSExport>
+  <Header
+    CharacterSet="UTF-8"
+    ExportingTool="IBM InfoSphere DataStage"
+    ServerName="DS_PROD_01"
+    ToolVersion="11.7"
+    Date="2024-01-15"
+  />
+
+  <Job Identifier="load_transactions" DateModified="2024-01-15" JobType="Parallel">
+
+    <!-- STAGE 1: Extract from Core Banking Transaction Log -->
+    <Stage name="src_txn_log" type="DB2Connector">
+      <Property name="connection">CORE_BANKING_PROD</Property>
+      <Property name="schema">BANKING</Property>
+      <Property name="table">TXN_DETAIL</Property>
+      <Property name="sql">
+        SELECT
+            TXN_ID, ACCT_ID, CUST_ID, TXN_TYPE_CD, TXN_AMT,
+            TXN_DT, CHNL_CD, TXN_STAT_CD, TXN_DESC,
+            POST_DT, EFF_DT, REF_NBR, TERM_ID
+        FROM BANKING.TXN_DETAIL
+        WHERE TXN_DT = #JOB_PARAM.BUSINESS_DATE#
+      </Property>
+      <Property name="readMode">parallel</Property>
+      <Property name="partitionType">hash</Property>
+      <Property name="partitionKey">ACCT_ID</Property>
+    </Stage>
+
+    <!-- STAGE 2: Column Mapping and Code Translation -->
+    <Stage name="trfm_column_mapping" type="Transformer">
+      <InputLink name="lnk_src_txns"/>
+      <OutputLink name="lnk_mapped_txns"/>
+      <Transforms>
+        <Mapping source="TXN_ID"       target="transaction_id"     type="INTEGER"/>
+        <Mapping source="ACCT_ID"      target="account_id"         type="INTEGER"/>
+        <Mapping source="CUST_ID"      target="customer_id"        type="INTEGER"/>
+        <Mapping source="TXN_TYPE_CD"  target="transaction_type"   type="VARCHAR(10)"
+                 derivation="DECODE(TXN_TYPE_CD, C=CREDIT, D=DEBIT, UNKNOWN)"/>
+        <Mapping source="TXN_AMT"      target="transaction_amount" type="NUMERIC(15,2)"/>
+        <Mapping source="TXN_DT"       target="transaction_date"   type="DATE"/>
+        <Mapping source="CHNL_CD"      target="channel"            type="VARCHAR(20)"
+                 derivation="DECODE(CHNL_CD, BR=BRANCH, ACH=ACH, WR=WIRE, ATM=ATM, ONL=ONLINE, MOB=MOBILE, POS=POS, UNKNOWN)"/>
+        <Mapping source="TXN_STAT_CD"  target="status"             type="VARCHAR(20)"
+                 derivation="DECODE(TXN_STAT_CD, P=POSTED, D=DECLINED, H=PENDING, UNKNOWN)"/>
+        <Mapping source="TXN_DESC"     target="description"        type="VARCHAR(200)"/>
+        <Mapping source="POST_DT"      target="post_date"          type="DATE"/>
+        <Mapping source="EFF_DT"       target="effective_date"     type="DATE"/>
+        <Mapping source="REF_NBR"      target="reference_number"   type="VARCHAR(30)"/>
+        <Mapping source="TERM_ID"      target="terminal_id"        type="VARCHAR(20)"/>
+      </Transforms>
+    </Stage>
+
+    <!-- STAGE 3: Data Quality / Fraud Screening -->
+    <Stage name="dq_fraud_check" type="Transformer">
+      <InputLink name="lnk_mapped_txns"/>
+      <OutputLink name="lnk_valid_txns"/>
+      <OutputLink name="lnk_suspect_txns"/>
+      <OutputLink name="lnk_rejected_txns"/>
+      <Derivation name="is_high_value">transaction_amount > 10000</Derivation>
+      <Derivation name="is_foreign_wire">channel = 'WIRE' AND description LIKE '%INTL%'</Derivation>
+      <Constraints>
+        <Constraint output="lnk_rejected_txns">
+          transaction_id IS NULL
+          OR account_id IS NULL
+          OR transaction_amount IS NULL
+          OR transaction_amount &lt; 0
+        </Constraint>
+        <Constraint output="lnk_suspect_txns">
+          is_high_value = true AND is_foreign_wire = true
+        </Constraint>
+        <Constraint output="lnk_valid_txns">OTHERWISE</Constraint>
+      </Constraints>
+    </Stage>
+
+    <!-- STAGE 4: Account Lookup (validate account exists and is active) -->
+    <Stage name="acct_lookup" type="Lookup">
+      <InputLink name="lnk_valid_txns"/>
+      <OutputLink name="lnk_matched_txns"/>
+      <OutputLink name="lnk_orphan_txns"/>
+      <Property name="referenceTable">PROD_DW.ACCOUNTS</Property>
+      <Property name="lookupKey">account_id</Property>
+      <Property name="condition">account_status = 'ACTIVE'</Property>
+      <Property name="noMatchAction">reject</Property>
+    </Stage>
+
+    <!-- STAGE 5: Daily Aggregation for Reconciliation -->
+    <Stage name="recon_daily_totals" type="Aggregator">
+      <InputLink name="lnk_matched_txns"/>
+      <OutputLink name="lnk_daily_totals"/>
+      <GroupBy>account_id, transaction_type</GroupBy>
+      <Aggregations>
+        <Aggregate function="SUM" column="transaction_amount" output="daily_total"/>
+        <Aggregate function="COUNT" column="transaction_id" output="daily_count"/>
+      </Aggregations>
+    </Stage>
+
+    <!-- STAGE 6: Load to Netezza Target -->
+    <Stage name="tgt_netezza_txns" type="NetezzaConnector">
+      <InputLink name="lnk_matched_txns"/>
+      <Property name="connection">NETEZZA_PROD_DW</Property>
+      <Property name="schema">PROD_DW</Property>
+      <Property name="table">TRANSACTIONS</Property>
+      <Property name="writeMode">append</Property>
+      <Property name="bulkLoad">true</Property>
+      <Property name="beforeSQL">DELETE FROM PROD_DW.TRANSACTIONS WHERE transaction_date = #JOB_PARAM.BUSINESS_DATE#</Property>
+    </Stage>
+
+    <!-- STAGE 7: Suspect Transactions to Review Queue -->
+    <Stage name="tgt_suspect_queue" type="NetezzaConnector">
+      <InputLink name="lnk_suspect_txns"/>
+      <Property name="connection">NETEZZA_PROD_DW</Property>
+      <Property name="schema">PROD_DW</Property>
+      <Property name="table">TXN_SUSPECT_QUEUE</Property>
+      <Property name="writeMode">append</Property>
+    </Stage>
+
+    <!-- STAGE 8: Rejected / Orphan Records to Error Log -->
+    <Stage name="tgt_error_log" type="NetezzaConnector">
+      <InputLink name="lnk_rejected_txns"/>
+      <InputLink name="lnk_orphan_txns"/>
+      <Property name="connection">NETEZZA_PROD_DW</Property>
+      <Property name="schema">PROD_DW</Property>
+      <Property name="table">ETL_ERROR_LOG</Property>
+      <Property name="writeMode">append</Property>
+    </Stage>
+
+  </Job>
+
+  <JobParameters>
+    <Parameter name="BUSINESS_DATE" type="DATE" default="CURRENT_DATE - 1"/>
+    <Parameter name="ERROR_THRESHOLD" type="INTEGER" default="1000"/>
+    <Parameter name="SUSPECT_THRESHOLD_AMT" type="NUMERIC" default="10000"/>
+    <Parameter name="ENVIRONMENT" type="STRING" default="PROD"/>
+  </JobParameters>
+
+  <Schedule cron="0 3 30 * * *" timezone="America/New_York" retryCount="3" retryInterval="300"
+            dependency="load_accounts:SUCCESS"/>
+
+</DSExport>

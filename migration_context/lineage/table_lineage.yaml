@@ -1,0 +1,39 @@
+BANKING.ACCT_MASTER:
+  datastage_job: load_accounts
+  downstream:
+    - raw.accounts
+    - stg_orders
+
+BANKING.CUST_MASTER:
+  datastage_job: load_customers
+  downstream:
+    - raw.customers
+    - stg_customers
+
+BANKING.TXN_DETAIL:
+  datastage_job: load_transactions
+  downstream:
+    - raw.transactions
+    - stg_payments
+
+stg_orders:
+  downstream:
+    - int_order_summary
+
+stg_customers:
+  downstream:
+    - mart_customer_lifetime_value
+
+stg_payments:
+  downstream:
+    - int_payment_summary
+
+int_order_summary:
+  downstream:
+    - mart_order_payments
+    - mart_customer_lifetime_value
+
+int_payment_summary:
+  downstream:
+    - mart_order_payments
+    - mart_customer_lifetime_value

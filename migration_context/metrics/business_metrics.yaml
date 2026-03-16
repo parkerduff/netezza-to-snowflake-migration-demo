@@ -1,0 +1,33 @@
+metrics:
+
+  total_deposits:
+    description: Total deposits across all active accounts
+    definition: sum(current_balance) where account_status = 'ACTIVE'
+    source_table: mart_order_payments
+    owner: finance
+    regulatory: true
+
+  total_transaction_volume:
+    description: Total value of posted transactions
+    definition: sum(transaction_amount) where status = 'POSTED'
+    source_table: mart_order_payments
+    owner: operations
+
+  customer_count_by_type:
+    description: Number of customers segmented by RETAIL vs COMMERCIAL
+    definition: count(distinct customer_id) group by customer_type
+    source_table: mart_customer_lifetime_value
+    owner: marketing
+
+  high_risk_exposure:
+    description: Total balance held by HIGH risk-rated customers
+    definition: sum(total_balance) where risk_rating = 'HIGH'
+    source_table: mart_customer_lifetime_value
+    owner: risk_management
+    regulatory: true
+
+  declined_transaction_rate:
+    description: Percentage of transactions declined
+    definition: sum(declined_count) / sum(total_transactions)
+    source_table: mart_order_payments
+    owner: fraud_operations

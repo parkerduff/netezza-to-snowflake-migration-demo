@@ -1,0 +1,13 @@
+transaction_id,account_id,customer_id,transaction_type,transaction_amount,transaction_date,channel,status,description
+9001,5001,1001,DEBIT,250.50,2024-01-02,BRANCH,POSTED,Wire transfer vendor payment
+9002,5001,1001,CREDIT,3500.00,2024-01-03,ACH,POSTED,Direct deposit payroll
+9003,5002,1001,CREDIT,5000.00,2024-01-05,ONLINE,POSTED,Transfer from checking
+9004,5003,1002,DEBIT,125.00,2024-01-02,ATM,POSTED,ATM withdrawal Main St
+9005,5004,1003,DEBIT,18500.00,2024-01-03,WIRE,POSTED,Wire transfer supplier invoice
+9006,5004,1003,CREDIT,75000.00,2024-01-04,ACH,POSTED,Client payment received
+9007,5005,1003,CREDIT,250000.00,2024-01-05,WIRE,POSTED,Money market deposit
+9008,5006,1004,DEBIT,50.00,2024-01-02,ONLINE,DECLINED,Insufficient funds
+9009,5007,1005,DEBIT,45000.00,2024-01-03,WIRE,POSTED,Quarterly tax payment
+9010,5007,1005,CREDIT,120000.00,2024-01-04,ACH,POSTED,Revenue deposit
+9011,5008,1006,CREDIT,1500.00,2024-01-05,MOBILE,POSTED,Mobile check deposit
+9012,5010,1008,DEBIT,200.00,2024-01-03,POS,POSTED,Point of sale purchase

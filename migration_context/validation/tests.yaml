@@ -1,0 +1,34 @@
+tests:
+
+  - name: account_count_match
+    description: Netezza account count must match Snowflake after migration
+    legacy_table: BANKING.ACCT_MASTER
+    target_table: stg_orders
+    check: rowcount
+    tolerance: 0
+
+  - name: customer_count_match
+    legacy_table: BANKING.CUST_MASTER
+    target_table: stg_customers
+    check: rowcount
+    tolerance: 0
+
+  - name: transaction_count_match
+    legacy_table: BANKING.TXN_DETAIL
+    target_table: stg_payments
+    check: rowcount
+    tolerance: 0
+
+  - name: total_balance_reconciliation
+    description: Sum of current_balance must match between Netezza and Snowflake
+    legacy_query: SELECT SUM(CUR_BAL_AMT) FROM BANKING.ACCT_MASTER WHERE ACCT_STAT_CD = 'A'
+    target_table: mart_order_payments
+    target_column: total_balance
+    check: sum_match
+    tolerance: 0.01
+
+  - name: customer_360_completeness
+    description: Every customer in source must appear in Customer 360 mart
+    target_table: mart_customer_lifetime_value
+    check: no_null_customer_id
+    tolerance: 0

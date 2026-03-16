@@ -1,0 +1,146 @@
+&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;!--
+  DataStage Job: load_accounts
+  Schedule: Daily 02:00 ET (after core banking EOD batch)
+  Owner: Enterprise Data Engineering
+  Dependencies: core_banking_extract must complete first
+  Target: Netezza PROD_DW.ACCOUNTS
+--&gt;
+&lt;DSExport&gt;
+  &lt;Header
+    CharacterSet="UTF-8"
+    ExportingTool="IBM InfoSphere DataStage"
+    ServerName="DS_PROD_01"
+    ToolVersion="11.7"
+    Date="2024-01-15"
+  /&gt;
+
+  &lt;Job Identifier="load_accounts" DateModified="2024-01-15" JobType="Parallel"&gt;
+
+    &lt;!-- STAGE 1: Extract from Core Banking Source --&gt;
+    &lt;Stage name="src_core_banking" type="DB2Connector"&gt;
+      &lt;Property name="connection"&gt;CORE_BANKING_PROD&lt;/Property&gt;
+      &lt;Property name="schema"&gt;BANKING&lt;/Property&gt;
+      &lt;Property name="table"&gt;ACCT_MASTER&lt;/Property&gt;
+      &lt;Property name="sql"&gt;
+        SELECT
+            ACCT_ID, CUST_ID, ACCT_NBR, ACCT_TYPE_CD, PROD_CD,
+            BR_ID, BR_NM, OPEN_DT, CLS_DT, ACCT_STAT_CD,
+            CUR_BAL_AMT, AVAIL_BAL_AMT, INT_RT, OD_LMT_AMT,
+            LST_ACTV_DT, RISK_RTG_CD, OFCR_ID, CST_CTR_CD, GL_ACCT_CD
+        FROM BANKING.ACCT_MASTER
+        WHERE LOAD_DT = #JOB_PARAM.BUSINESS_DATE#
+      &lt;/Property&gt;
+      &lt;Property name="readMode"&gt;parallel&lt;/Property&gt;
+      &lt;Property name="partitionType"&gt;roundRobin&lt;/Property&gt;
+    &lt;/Stage&gt;
+
+    &lt;!-- STAGE 2: Column Mapping and Rename --&gt;
+    &lt;Stage name="trfm_column_mapping" type="Transformer"&gt;
+      &lt;InputLink name="lnk_src_accounts"/&gt;
+      &lt;OutputLink name="lnk_mapped_accounts"/&gt;
+      &lt;Transforms&gt;
+        &lt;Mapping source="ACCT_ID"      target="account_id"      type="INTEGER"/&gt;
+        &lt;Mapping source="CUST_ID"      target="customer_id"     type="INTEGER"/&gt;
+        &lt;Mapping source="ACCT_NBR"     target="account_number"  type="VARCHAR(20)"/&gt;
+        &lt;Mapping source="ACCT_TYPE_CD" target="account_type"    type="VARCHAR(30)"
+                 derivation="DECODE(ACCT_TYPE_CD, CHK=CHECKING, SAV=SAVINGS, CD=CD, MM=MONEY_MARKET, LOC=LOC, UNKNOWN)"/&gt;
+        &lt;Mapping source="PROD_CD"      target="product_code"    type="VARCHAR(10)"/&gt;
+        &lt;Mapping source="BR_ID"        target="branch_id"       type="INTEGER"/&gt;
+        &lt;Mapping source="BR_NM"        target="branch_name"     type="VARCHAR(100)"/&gt;
+        &lt;Mapping source="OPEN_DT"      target="open_date"       type="DATE"/&gt;
+        &lt;Mapping source="CLS_DT"       target="close_date"      type="DATE"/&gt;
+        &lt;Mapping source="ACCT_STAT_CD" target="account_status"  type="VARCHAR(10)"
+                 derivation="DECODE(ACCT_STAT_CD, A=ACTIVE, C=CLOSED, D=DORMANT, F=FROZEN, UNKNOWN)"/&gt;
+        &lt;Mapping source="CUR_BAL_AMT"  target="current_balance"   type="NUMERIC(15,2)"/&gt;
+        &lt;Mapping source="AVAIL_BAL_AMT" target="available_balance" type="NUMERIC(15,2)"/&gt;
+        &lt;Mapping source="INT_RT"       target="interest_rate"   type="NUMERIC(7,4)"/&gt;
+        &lt;Mapping source="OD_LMT_AMT"   target="overdraft_limit" type="NUMERIC(12,2)"/&gt;
+        &lt;Mapping source="LST_ACTV_DT"  target="last_activity_date" type="DATE"/&gt;
+        &lt;Mapping source="RISK_RTG_CD"  target="risk_rating"     type="VARCHAR(5)"/&gt;
+        &lt;Mapping source="OFCR_ID"      target="officer_id"      type="INTEGER"/&gt;
+        &lt;Mapping source="CST_CTR_CD"   target="cost_center"     type="VARCHAR(10)"/&gt;
+        &lt;Mapping source="GL_ACCT_CD"   target="gl_account_code" type="VARCHAR(15)"/&gt;
+      &lt;/Transforms&gt;
+    &lt;/Stage&gt;
+
+    &lt;!-- STAGE 3: Data Quality Checks --&gt;
+    &lt;Stage name="dq_validation" type="Transformer"&gt;
+      &lt;InputLink name="lnk_mapped_accounts"/&gt;
+      &lt;OutputLink name="lnk_valid_accounts"/&gt;
+      &lt;OutputLink name="lnk_rejected_accounts"/&gt;
+      &lt;Constraints&gt;
+        &lt;Constraint output="lnk_valid_accounts"&gt;
+          account_id IS NOT NULL
+          AND account_number IS NOT NULL
+          AND customer_id IS NOT NULL
+          AND current_balance IS NOT NULL
+          AND account_type IN ('CHECKING','SAVINGS','CD','MONEY_MARKET','LOC')
+        &lt;/Constraint&gt;
+        &lt;Constraint output="lnk_rejected_accounts"&gt;OTHERWISE&lt;/Constraint&gt;
+      &lt;/Constraints&gt;
+    &lt;/Stage&gt;
+
+    &lt;!-- STAGE 4: SCD Type 2 Lookup --&gt;
+    &lt;Stage name="scd2_lookup" type="Lookup"&gt;
+      &lt;InputLink name="lnk_valid_accounts"/&gt;
+      &lt;OutputLink name="lnk_new_records"/&gt;
+      &lt;OutputLink name="lnk_changed_records"/&gt;
+      &lt;OutputLink name="lnk_unchanged_records"/&gt;
+      &lt;Property name="referenceTable"&gt;PROD_DW.ACCOUNTS&lt;/Property&gt;
+      &lt;Property name="lookupKey"&gt;account_id&lt;/Property&gt;
+      &lt;Property name="changeDetection"&gt;
+        account_status, current_balance, available_balance,
+        interest_rate, risk_rating, branch_id, officer_id
+      &lt;/Property&gt;
+      &lt;Property name="scdType"&gt;2&lt;/Property&gt;
+    &lt;/Stage&gt;
+
+    &lt;!-- STAGE 5: Balance Reconciliation --&gt;
+    &lt;Stage name="recon_balance_check" type="Transformer"&gt;
+      &lt;InputLink name="lnk_valid_accounts"/&gt;
+      &lt;OutputLink name="lnk_recon_pass"/&gt;
+      &lt;OutputLink name="lnk_recon_exceptions"/&gt;
+      &lt;Derivation name="balance_variance"&gt;
+        ABS(current_balance - available_balance - pending_holds) / NULLIF(current_balance, 0)
+      &lt;/Derivation&gt;
+      &lt;Constraints&gt;
+        &lt;Constraint output="lnk_recon_pass"&gt;balance_variance &amp;lt; 0.01&lt;/Constraint&gt;
+        &lt;Constraint output="lnk_recon_exceptions"&gt;OTHERWISE&lt;/Constraint&gt;
+      &lt;/Constraints&gt;
+    &lt;/Stage&gt;
+
+    &lt;!-- STAGE 6: Load to Netezza Target --&gt;
+    &lt;Stage name="tgt_netezza_accounts" type="NetezzaConnector"&gt;
+      &lt;InputLink name="lnk_recon_pass"/&gt;
+      &lt;Property name="connection"&gt;NETEZZA_PROD_DW&lt;/Property&gt;
+      &lt;Property name="schema"&gt;PROD_DW&lt;/Property&gt;
+      &lt;Property name="table"&gt;ACCOUNTS&lt;/Property&gt;
+      &lt;Property name="writeMode"&gt;upsert&lt;/Property&gt;
+      &lt;Property name="keyColumns"&gt;account_id&lt;/Property&gt;
+      &lt;Property name="bulkLoad"&gt;true&lt;/Property&gt;
+      &lt;Property name="truncateBeforeLoad"&gt;false&lt;/Property&gt;
+    &lt;/Stage&gt;
+
+    &lt;!-- STAGE 7: Rejected Records to Error Table --&gt;
+    &lt;Stage name="tgt_error_log" type="NetezzaConnector"&gt;
+      &lt;InputLink name="lnk_rejected_accounts"/&gt;
+      &lt;Property name="connection"&gt;NETEZZA_PROD_DW&lt;/Property&gt;
+      &lt;Property name="schema"&gt;PROD_DW&lt;/Property&gt;
+      &lt;Property name="table"&gt;ETL_ERROR_LOG&lt;/Property&gt;
+      &lt;Property name="writeMode"&gt;append&lt;/Property&gt;
+    &lt;/Stage&gt;
+
+  &lt;/Job&gt;
+
+  &lt;!-- Job-level parameters --&gt;
+  &lt;JobParameters&gt;
+    &lt;Parameter name="BUSINESS_DATE" type="DATE" default="CURRENT_DATE - 1"/&gt;
+    &lt;Parameter name="ERROR_THRESHOLD" type="INTEGER" default="500"/&gt;
+    &lt;Parameter name="ENVIRONMENT" type="STRING" default="PROD"/&gt;
+  &lt;/JobParameters&gt;
+
+  &lt;!-- Scheduling metadata --&gt;
+  &lt;Schedule cron="0 2 * * *" timezone="America/New_York" retryCount="3" retryInterval="300"/&gt;
+
+&lt;/DSExport&gt;
